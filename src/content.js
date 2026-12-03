@@ -14,7 +14,13 @@
   window.__aqh_injected__ = true;
 
   const ROOT_ID = "aqh-root";
+  // 快速三击左击触发抓取截图的间隔上限（毫秒）。
+  const TRIPLE_CLICK_WINDOW_MS = 500;
   let cfg = null;
+  // 截图选择框是否正在展示（期间忽略三击手势）。
+  let picking = false;
+  // 抓取截图流程进行中（避免重复触发）。
+  let capturing = false;
   // Per-call: result.promptMode is read inside showAnswer.
   let promptMode = "answer";
   // In-flight multi-provider request: { reqId, roster, items, promptMode, label }.
@@ -158,19 +164,31 @@
     return res.dataUrl;
   }
 
+  // 返回 { dataUrl, cancelled }。
+  // cancelled=true 表示用户主动退出（ESC / 右键），此时不应把整屏截图发给 LLM。
   async function chooseCropAndCapture() {
-    const full = await captureVisibleScreenshot();
-    const rect = await pickRectOnPage();
-    if (!rect) {
-      log("crop: user cancelled, using full shot");
-      return full;
+    capturing = true;
+    try {
+      const full = await captureVisibleScreenshot();
+      const res = await pickRectOnPage();
+      if (res && res.cancelled) {
+        log("crop: user cancelled, nothing sent");
+        return { dataUrl: null, cancelled: true };
+      }
+      if (!res || !res.rect) {
+        log("crop: no region, using full shot");
+        return { dataUrl: full, cancelled: false };
+      }
+      return { dataUrl: await cropDataUrl(full, res.rect), cancelled: false };
+    } finally {
+      capturing = false;
     }
-    return cropDataUrl(full, rect);
   }
 
   function pickRectOnPage() {
     return new Promise((resolve) => {
       const host = document.documentElement || document.body;
+      picking = true;
 
       const mask = document.createElement("div");
       mask.id = "aqh-mask";
@@ -182,7 +200,7 @@
 
       const hint = document.createElement("div");
       hint.id = "aqh-mask-hint";
-      hint.textContent = "拖动鼠标框选区域，ESC 取消";
+      hint.textContent = "拖动鼠标框选区域，ESC 或 右键 取消";
       hint.style.cssText =
         "position:fixed;left:50%;top:12px;transform:translateX(-50%);padding:6px 12px;" +
         "border-radius:999px;background:rgba(0,0,0,0.72);color:#fff;font-size:12px;" +
@@ -212,11 +230,13 @@
         mask.removeEventListener("mouseup", onUp);
         mask.removeEventListener("contextmenu", onCtx);
         window.removeEventListener("mousemove", onMove);
-        window.removeEventListener("keydown", onKey);
+        window.removeEventListener("keydown", onKey, true);
         sel.remove(); hint.remove(); mask.remove();
         if (fab) fab.style.pointerEvents = "";
         if (bubble) bubble.style.pointerEvents = prevBubblePE;
-        resolve(rect);
+        picking = false;
+        // cancelled 表示用户主动退出（ESC / 右键），调用方不应把整屏截图发给 LLM。
+        resolve({ rect: rect, cancelled: why === "esc" || why === "rightclick" });
       }
 
       function onDown(e) {
@@ -262,16 +282,26 @@
       }
 
       function onKey(e) {
-        if (e.key === "Escape") { drawing = false; done(null, "esc"); }
+        if (e.key === "Escape") {
+          drawing = false;
+          done(null, "esc");
+        }
       }
 
-      function onCtx(e) { e.preventDefault(); }
+      // 右键退出：与 ESC 等价，直接取消，不发送任何截图。
+      function onCtx(e) {
+        e.preventDefault();
+        e.stopPropagation();
+        drawing = false;
+        done(null, "rightclick");
+      }
 
       mask.addEventListener("mousedown", onDown);
       mask.addEventListener("mouseup", onUp);
       mask.addEventListener("contextmenu", onCtx);
       window.addEventListener("mousemove", onMove);
-      window.addEventListener("keydown", onKey);
+      // capture 阶段监听，确保页面自身吞掉冒泡时仍能收到 ESC。
+      window.addEventListener("keydown", onKey, true);
 
       log("pick: mask shown");
     });
@@ -676,9 +706,13 @@
         }
         await askAndShow({ mode: "text", text }, "[selection]\n" + text);
       } else if (kind === "visible") {
-        const dataUrl = await chooseCropAndCapture();
+        const res = await chooseCropAndCapture();
+        if (!res || res.cancelled || !res.dataUrl) {
+          log("visible: cancelled, skip sending to LLM");
+          return;
+        }
         await askAndShow(
-          { mode: "image", imageDataUrl: dataUrl, text: "请分析截图中题目并回答。" },
+          { mode: "image", imageDataUrl: res.dataUrl, text: "请分析截图中题目并回答。" },
           "[visible screenshot]"
         );
       } else if (kind === "page") {
@@ -756,10 +790,33 @@
     if (bubble) bubble.style.setProperty("--aqh-o", String(getCssOpacity()));
   });
 
+  // 快速三击左键 → 触发抓取截图（走可见区域截图 + 拖框裁剪流程）。
+  function installTripleClickTrigger() {
+    let clickTimes = [];
+    document.addEventListener("mousedown", (e) => {
+      if (e.button !== 0) return;
+      if (picking || capturing) return; // 截图流程进行中不响应
+      const t = e.target;
+      if (t && t.closest && (t.closest("#" + ROOT_ID) || t.closest("#aqh-fab"))) return; // 忽略自身 UI
+      const now = Date.now();
+      clickTimes = clickTimes.filter((x) => now - x <= TRIPLE_CLICK_WINDOW_MS);
+      clickTimes.push(now);
+      if (clickTimes.length < 3) return;
+      clickTimes = [];
+      // 阻止浏览器默认的三击选中行为，避免和截图流程互相干扰。
+      e.preventDefault();
+      e.stopPropagation();
+      try { window.getSelection && window.getSelection().removeAllRanges(); } catch (err) { void err; }
+      log("triple click → capture visible");
+      handleTrigger("visible");
+    }, true);
+  }
+
   (async () => {
     cfg = ((await callBg("aqh/get-config")) || {}).cfg || null;
     if (cfg && cfg.promptMode) promptMode = cfg.promptMode;
     log("boot promptMode=", promptMode);
+    installTripleClickTrigger();
     // FAB is hidden by default; user summons it via popup / shortcut / right-click.
   })();
 })();
