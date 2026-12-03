@@ -133,11 +133,23 @@
     return sel.toString().trim();
   }
 
+  // function getPageText(limit) {
+  //   limit = limit || 6000;
+  //   const root = document.body || document.documentElement;
+  //   const text = (root.innerText || "").trim();
+  //   return text.length > limit ? text.slice(55, limit) : text;
+  // }
+
   function getPageText(limit) {
     limit = limit || 6000;
     const root = document.body || document.documentElement;
     const text = (root.innerText || "").trim();
-    return text.length > limit ? text.slice(0, limit) : text;
+    
+    // 去掉前55个字符
+    const sliced = text.slice(55);
+    
+    // 再截取前limit个字符
+    return sliced.slice(0, limit);
   }
 
   async function captureVisibleScreenshot() {

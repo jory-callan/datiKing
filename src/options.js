@@ -18,7 +18,7 @@ const PROVIDER_DEFAULTS = {
 };
 
 const REASONING_PROMPT =
-  '你是一位严谨的解题助手。用户会给你网页上截取的一道题目（可能附文本和图片）。请仔细阅读，输出严格的 JSON：{"answer":"...", "reasoning":"..."}，不要任何额外文字、不要 markdown 代码块。answer 用最简洁的方式给出最终答案；reasoning 解释关键步骤（中文）。';
+  '你是一位严谨的解题助手。用户会给你网页上截取的一道题目（可能附文本和图片）。请仔细阅读，输出严格的 JSON：{"answer":"...", "reasoning":"..."}，不要任何额外文字、不要 markdown 代码块。answer 用最简洁的方式给出最终答案；reasoning 解释关键步骤（中文）。有一些题目可能会上下文不够，或者完全没有完整的题目和候选答案，这种题目的答案统一使用 - 表达，不要自己造答案结果';
 
 let providers = [];
 

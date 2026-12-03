@@ -142,7 +142,7 @@ async function captureVisibleToBase64(tab) {
 }
 
 // A hung endpoint would otherwise leave the bubble waiting forever.
-const REQUEST_TIMEOUT_MS = 45000;
+const REQUEST_TIMEOUT_MS = 120000;
 
 function timeoutError() {
   return new Error("超时（" + Math.round(REQUEST_TIMEOUT_MS / 1000) + "s 无响应）");
